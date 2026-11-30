@@ -23,6 +23,16 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 _SKIP_NODE_TYPES = {"病理", "测序", "其他", "入库"}
 
+# 旧模板短名称只表示药物实验。动物实验必须使用「动物实验计划 / 动物实验记录」。
+_DRUG_NODE_ALIAS = {
+    "实验计划": "药物实验计划",
+    "实验记录": "药物实验记录",
+}
+
+
+def _canonical_jd(jd_lx: str) -> str:
+    return _DRUG_NODE_ALIAS.get(jd_lx, jd_lx)
+
 # ---------------------------------------------------------------------------
 # 各业务表 —— 用于幂等检查
 # ---------------------------------------------------------------------------
@@ -699,7 +709,7 @@ def apply_pipeline_to_order(gdid: int, operator: Optional[str]) -> Dict[str, Any
     if len(lx_ids) > 1:
         lx_type_counts: Dict[str, int] = {}
         for n in lx_nodes:
-            jd_lx = n.get("F_JD_LX") or ""
+            jd_lx = _canonical_jd(n.get("F_JD_LX") or "")
             if jd_lx in _SKIP_NODE_TYPES:
                 continue
             lx_type_counts[jd_lx] = lx_type_counts.get(jd_lx, 0) + 1
@@ -749,7 +759,7 @@ def apply_pipeline_to_order(gdid: int, operator: Optional[str]) -> Dict[str, Any
     def _process_node(node: Dict[str, Any]) -> None:
         nonlocal animal_plan_id, drug_plan_id
 
-        jd_lx  = node.get("F_JD_LX") or ""
+        jd_lx  = _canonical_jd(node.get("F_JD_LX") or "")
         preset = _extract_preset_data(node.get("F_PRESET"))
 
         if jd_lx in _SKIP_NODE_TYPES:
@@ -811,12 +821,12 @@ def apply_pipeline_to_order(gdid: int, operator: Optional[str]) -> Dict[str, Any
 
     all_nodes = jm_nodes + lx_nodes
     for n in all_nodes:
-        if (n.get("F_JD_LX") or "") in plan_node_types:
+        if _canonical_jd(n.get("F_JD_LX") or "") in plan_node_types:
             _process_node(n)
 
     # 记录节点（依赖前一步创建的计划 ID）
     for n in all_nodes:
-        jd_lx  = n.get("F_JD_LX") or ""
+        jd_lx  = _canonical_jd(n.get("F_JD_LX") or "")
         preset = _extract_preset_data(n.get("F_PRESET"))
         if jd_lx == "动物实验记录":
             if animal_plan_id:

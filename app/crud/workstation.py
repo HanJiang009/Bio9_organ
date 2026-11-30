@@ -7,6 +7,7 @@
 建模阶段节点名称：预处理 / 原代-培养 / 传代-培养 / 复苏-培养 / 观察 / 验证
 流向阶段节点名称：药物实验计划 / 药物实验记录 / 动物实验计划 / 动物实验记录 /
                   代次管理 / 冻存记录 / 入库（入库暂不开发，返回 null）
+旧模板里的「实验计划」「实验记录」按药物实验处理；动物实验必须写全称。
 """
 from __future__ import annotations
 
@@ -33,6 +34,28 @@ _LX_NODES: Set[str] = {
     "动物实验计划", "动物实验记录",
     "代次管理", "冻存记录", "入库",
 }
+
+# 旧流向模板用过的短名称。动物实验没有短名称，必须写「动物实验计划 / 动物实验记录」。
+_DRUG_NODE_ALIAS: Dict[str, str] = {
+    "实验计划": "药物实验计划",
+    "实验记录": "药物实验记录",
+}
+
+
+def _canonical_lx_node(name: str) -> str:
+    """把节点名归一成当前流向节点名。短名称只对应药物实验。"""
+    return _DRUG_NODE_ALIAS.get(name, name)
+
+
+def _has_lx_node(node_names: Set[str], canonical: str) -> bool:
+    return any(_canonical_lx_node(name) == canonical for name in node_names)
+
+
+def _put_lx_stage(stage: Dict[str, Any], node_names: Set[str], canonical: str, value: Any) -> None:
+    """按模板里的原节点名写入，前端用 F_JD_LX 取 stage_data。"""
+    for name in node_names:
+        if _canonical_lx_node(name) == canonical:
+            stage[name] = value
 
 # 节点 → 质控阶段名（用于无 F_YHBC 时的存量兜底）
 _NODE_TO_ZKJD: Dict[str, str] = {
@@ -274,57 +297,61 @@ def _fetch_lx_stage_data(
     stage: Dict[str, Any] = {}
     gdbh: Optional[str] = (order or {}).get("F_GDBH")
 
-    need_animal = "动物实验计划" in node_names or "动物实验记录" in node_names
-    need_drug = "药物实验计划" in node_names or "药物实验记录" in node_names
+    need_animal = _has_lx_node(node_names, "动物实验计划") or _has_lx_node(node_names, "动物实验记录")
+    need_drug = _has_lx_node(node_names, "药物实验计划") or _has_lx_node(node_names, "药物实验记录")
 
     # ---- 动物实验 ----
     animal_plan_id: Optional[int] = None
     if need_animal:
         animal_plan_id = _get_animal_plan_id_by_gdid(gdid, gdbh=gdbh)
 
-    if "动物实验计划" in node_names:
+    if _has_lx_node(node_names, "动物实验计划"):
         if animal_plan_id:
             from app.crud.animal_test import get_animal_test_plan_detail
-            stage["动物实验计划"] = _safe(
+            animal_plan = _safe(
                 get_animal_test_plan_detail, animal_plan_id, label="动物实验计划"
             )
         else:
-            stage["动物实验计划"] = None
+            animal_plan = None
+        _put_lx_stage(stage, node_names, "动物实验计划", animal_plan)
 
-    if "动物实验记录" in node_names:
+    if _has_lx_node(node_names, "动物实验记录"):
         if animal_plan_id:
             from app.crud.animal_test_record import get_experiment_record
-            stage["动物实验记录"] = _safe(
+            animal_record = _safe(
                 get_experiment_record, animal_plan_id, label="动物实验记录"
             )
         else:
-            stage["动物实验记录"] = None
+            animal_record = None
+        _put_lx_stage(stage, node_names, "动物实验记录", animal_record)
 
     # ---- 药物实验 ----
     drug_plan_id: Optional[int] = None
     if need_drug:
         drug_plan_id = _get_drug_plan_id_by_gdid(gdid, gdbh=gdbh)
 
-    if "药物实验计划" in node_names:
+    if _has_lx_node(node_names, "药物实验计划"):
         if drug_plan_id:
             from app.crud.drug_test import get_test_plan_detail
-            stage["药物实验计划"] = _safe(
+            drug_plan = _safe(
                 get_test_plan_detail, drug_plan_id, label="药物实验计划"
             )
         else:
-            stage["药物实验计划"] = None
+            drug_plan = None
+        _put_lx_stage(stage, node_names, "药物实验计划", drug_plan)
 
-    if "药物实验记录" in node_names:
+    if _has_lx_node(node_names, "药物实验记录"):
         if drug_plan_id:
             from app.crud.drug_test_result import get_experiment_record_by_plan
-            stage["药物实验记录"] = _safe(
+            drug_record = _safe(
                 get_experiment_record_by_plan, drug_plan_id, label="药物实验记录"
             )
         else:
-            stage["药物实验记录"] = None
+            drug_record = None
+        _put_lx_stage(stage, node_names, "药物实验记录", drug_record)
 
     # ---- 代次管理 ----
-    if "代次管理" in node_names:
+    if _has_lx_node(node_names, "代次管理"):
         child_orders = _safe(_fetch_child_orders, gdid, label="代次管理")
         jhcdcs = None
         try:
@@ -337,19 +364,22 @@ def _fetch_lx_stage_data(
                     jhcdcs = _row[0]
         except Exception:
             pass
-        stage["代次管理"] = {
+        _put_lx_stage(stage, node_names, "代次管理", {
             "F_JHCDCS": jhcdcs,
             "children": child_orders,
-        }
+        })
 
     # ---- 冻存记录 ----
-    if "冻存记录" in node_names:
+    if _has_lx_node(node_names, "冻存记录"):
         from app.crud.organoid_freeze import get_freeze_detail_by_gdid
-        stage["冻存记录"] = _safe(get_freeze_detail_by_gdid, gdid, label="冻存记录")
+        _put_lx_stage(
+            stage, node_names, "冻存记录",
+            _safe(get_freeze_detail_by_gdid, gdid, label="冻存记录"),
+        )
 
     # ---- 入库（暂不开发）----
-    if "入库" in node_names:
-        stage["入库"] = None
+    if _has_lx_node(node_names, "入库"):
+        _put_lx_stage(stage, node_names, "入库", None)
 
     return stage
 
@@ -571,12 +601,12 @@ def _resolve_node_user_saved(
     if yhbc is not None:
         return yhbc
 
-    zkjd = _NODE_TO_ZKJD.get(node_name)
+    zkjd = _NODE_TO_ZKJD.get(_canonical_lx_node(node_name))
     if zkjd and zkjd in user_saved_zkjds:
         return True
 
     # 动物实验记录还可能写「动物实验终点记录」
-    if node_name == "动物实验记录" and "动物实验终点记录" in user_saved_zkjds:
+    if _canonical_lx_node(node_name) == "动物实验记录" and "动物实验终点记录" in user_saved_zkjds:
         return True
 
     if stage_val is None:
@@ -614,6 +644,8 @@ def _extract_node_meta(
     }
     if stage_val is None:
         return meta
+
+    node_name = _canonical_lx_node(node_name)
 
     if node_name == "预处理":
         # stage_val: T_YCL dict（含 F_CZR/F_CZSJ 若已迁移，否则退化到 F_KSCLSJ）
